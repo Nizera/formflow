@@ -4,28 +4,9 @@
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
--- ⚠️ IMPORTANTE - RESOLVENDO O ERRO "null value in column user_id":
--- ---------------------------------------------------------------------
--- O erro ocorre porque a tabela "forms" exige que o formulário pertença
--- a um usuário cadastrado no sistema de Autenticação do Supabase (tabela "auth.users").
--- Como o banco está novo e não há usuários cadastrados ainda, a subquery retorna nulo.
---
--- Escolha UMA das duas opções abaixo para executar com sucesso:
---
--- 👉 OPÇÃO 1 (A mais rápida e recomendada):
---    1. Abra o seu aplicativo que está rodando.
---    2. Clique em "Não tem uma conta? Cadastre-se" na tela de login.
---    3. Faça o cadastro de um e-mail e senha.
---    4. Volte aqui no Supabase SQL Editor e execute o script abaixo exatamente como está!
---       Ele vai detectar automaticamente o usuário que você acabou de criar.
---
--- 👉 OPÇÃO 2 (Inserção Manual com seu UUID):
---    1. Vá no menu lateral esquerdo do Supabase em "Authentication" -> "Users".
---    2. Copie o "User UID" (UUID) do seu usuário cadastrado.
---    3. Substitua a linha:
---       COALESCE((SELECT id FROM auth.users ORDER BY created_at ASC LIMIT 1), NULL)
---       pelo seu UUID entre aspas simples, exemplo:
---       'seu-uuid-aqui-copiado-do-supabase'::uuid
+-- ✅ CONFIGURAÇÃO CONCLUÍDA:
+-- Este script foi atualizado para usar o UUID do seu usuário cadastrado:
+-- '375c7b49-2f2c-49e4-9833-b4f0d614acc4'::uuid
 -- ---------------------------------------------------------------------
 
 INSERT INTO forms (
@@ -43,12 +24,7 @@ INSERT INTO forms (
 )
 VALUES (
     'form_ar_condicionado',
-    -- Busca automática (Opção 1) - Funciona perfeitamente se você já tiver se cadastrado no App!
-    COALESCE(
-        (SELECT id FROM auth.users ORDER BY created_at ASC LIMIT 1),
-        -- Se falhar, lançará um erro amigável lembrando do cadastro
-        NULL
-    ),
+    '375c7b49-2f2c-49e4-9833-b4f0d614acc4'::uuid,
     'Instalação e Manutenção de Ar Condicionado',
     'Solicite seu orçamento gratuito ou agende um serviço de instalação, limpeza, recarga de gás ou manutenção corretiva para o seu aparelho de ar condicionado.',
     -- Tema personalizado em tons de azul refrescante (Sky/Ice Blue)

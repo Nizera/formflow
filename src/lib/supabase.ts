@@ -26,11 +26,11 @@ export const supabase = isSupabaseConfigured
 
 export function getSupabaseHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
-  if (localUrl) {
-    headers['x-supabase-url'] = localUrl;
+  if (supabaseUrl) {
+    headers['x-supabase-url'] = supabaseUrl;
   }
-  if (localKey) {
-    headers['x-supabase-anon-key'] = localKey;
+  if (supabaseAnonKey) {
+    headers['x-supabase-anon-key'] = supabaseAnonKey;
   }
   return headers;
 }

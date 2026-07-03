@@ -223,14 +223,37 @@ export default function Dashboard() {
   const loadForms = async () => {
     try {
       setLoading(true);
-      const res = await apiFetch('/api/forms');
-      if (res.ok) {
-        const data = await res.json();
-        setForms(data);
+      if (isSupabaseConfigured) {
+        const { data, error } = await supabase
+          .from('forms')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (error) throw error;
+
+        const camelCaseForms = data.map((form: any) => ({
+          id: form.id,
+          title: form.title,
+          description: form.description,
+          theme: form.theme,
+          questions: form.questions,
+          webhookUrl: form.webhook_url,
+          webhookSecret: form.webhook_secret,
+          views: form.views,
+          submissionsCount: form.submissions_count,
+          createdAt: form.created_at
+        }));
+        setForms(camelCaseForms);
+      } else {
+        const res = await apiFetch('/api/forms');
+        if (res.ok) {
+          const data = await res.json();
+          setForms(data);
+        }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showNotification('error', 'Falha ao carregar formulários.');
+      showNotification('error', 'Falha ao carregar formulários: ' + err.message);
     } finally {
       setLoading(false);
     }
@@ -380,30 +403,67 @@ export default function Dashboard() {
     };
 
     try {
-      let res;
-      if (selectedForm) {
-        // Edit Mode
-        res = await apiFetch(`/api/forms/${selectedForm.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-      } else {
-        // Create Mode
-        res = await apiFetch('/api/forms', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-      }
-
-      if (res.ok) {
+      if (isSupabaseConfigured) {
+        if (selectedForm) {
+          // Edit Mode
+          const { error } = await supabase
+            .from('forms')
+            .update({
+              title: builderTitle,
+              description: builderDesc,
+              questions: builderQuestions,
+              theme: builderTheme,
+              webhook_url: builderWebhookUrl,
+              webhook_secret: builderWebhookSecret
+            })
+            .eq('id', selectedForm.id);
+          if (error) throw error;
+        } else {
+          // Create Mode
+          const formId = `form_${Math.random().toString(36).substr(2, 9)}`;
+          const { error } = await supabase
+            .from('forms')
+            .insert({
+              id: formId,
+              title: builderTitle,
+              description: builderDesc,
+              questions: builderQuestions,
+              theme: builderTheme,
+              webhook_url: builderWebhookUrl,
+              webhook_secret: builderWebhookSecret,
+              user_id: user?.id
+            });
+          if (error) throw error;
+        }
         showNotification('success', selectedForm ? 'Formulário atualizado com sucesso!' : 'Formulário criado com sucesso!');
         await loadForms();
         setActiveTab('forms');
       } else {
-        const errData = await res.json();
-        throw new Error(errData.error || 'Erro ao salvar');
+        let res;
+        if (selectedForm) {
+          // Edit Mode
+          res = await apiFetch(`/api/forms/${selectedForm.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+        } else {
+          // Create Mode
+          res = await apiFetch('/api/forms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+        }
+
+        if (res.ok) {
+          showNotification('success', selectedForm ? 'Formulário atualizado com sucesso!' : 'Formulário criado com sucesso!');
+          await loadForms();
+          setActiveTab('forms');
+        } else {
+          const errData = await res.json();
+          throw new Error(errData.error || 'Erro ao salvar');
+        }
       }
     } catch (err: any) {
       console.error(err);
@@ -418,16 +478,29 @@ export default function Dashboard() {
     }
 
     try {
-      const res = await apiFetch(`/api/forms/${id}`, { method: 'DELETE' });
-      if (res.ok) {
+      if (isSupabaseConfigured) {
+        const { error } = await supabase
+          .from('forms')
+          .delete()
+          .eq('id', id);
+        if (error) throw error;
+        
         showNotification('success', 'Formulário excluído com sucesso.');
         loadForms();
         if (submissionForm?.id === id) setSubmissionForm(null);
         if (logForm?.id === id) setLogForm(null);
+      } else {
+        const res = await apiFetch(`/api/forms/${id}`, { method: 'DELETE' });
+        if (res.ok) {
+          showNotification('success', 'Formulário excluído com sucesso.');
+          loadForms();
+          if (submissionForm?.id === id) setSubmissionForm(null);
+          if (logForm?.id === id) setLogForm(null);
+        }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showNotification('error', 'Erro ao remover formulário.');
+      showNotification('error', 'Erro ao remover formulário: ' + err.message);
     }
   };
 
@@ -437,14 +510,34 @@ export default function Dashboard() {
     setActiveTab('submissions');
     try {
       setLoadingSubmissions(true);
-      const res = await apiFetch(`/api/forms/${form.id}/submissions`);
-      if (res.ok) {
-        const data = await res.json();
-        setSubmissions(data);
+      if (isSupabaseConfigured) {
+        const { data, error } = await supabase
+          .from('submissions')
+          .select('*')
+          .eq('form_id', form.id)
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+
+        const camelCaseSubmissions = data.map((sub: any) => ({
+          id: sub.id,
+          formId: sub.form_id,
+          answers: sub.answers,
+          webhookStatus: sub.webhook_status,
+          webhookStatusCode: sub.webhook_status_code,
+          webhookResponse: sub.webhook_response,
+          createdAt: sub.created_at
+        }));
+        setSubmissions(camelCaseSubmissions);
+      } else {
+        const res = await apiFetch(`/api/forms/${form.id}/submissions`);
+        if (res.ok) {
+          const data = await res.json();
+          setSubmissions(data);
+        }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showNotification('error', 'Erro ao carregar leads.');
+      showNotification('error', 'Erro ao carregar leads: ' + err.message);
     } finally {
       setLoadingSubmissions(false);
     }
@@ -459,14 +552,35 @@ export default function Dashboard() {
     setTestResult(null);
     try {
       setLoadingLogs(true);
-      const res = await apiFetch(`/api/forms/${form.id}/webhook-logs`);
-      if (res.ok) {
-        const data = await res.json();
-        setWebhookLogs(data);
+      if (isSupabaseConfigured) {
+        const { data, error } = await supabase
+          .from('webhook_logs')
+          .select('*')
+          .eq('form_id', form.id)
+          .order('timestamp', { ascending: false });
+        if (error) throw error;
+
+        const camelCaseLogs = data.map((log: any) => ({
+          id: log.id,
+          formId: log.form_id,
+          submissionId: log.submission_id,
+          url: log.url,
+          payload: log.payload,
+          statusCode: log.status_code,
+          responseBody: log.response_body,
+          timestamp: log.timestamp
+        }));
+        setWebhookLogs(camelCaseLogs);
+      } else {
+        const res = await apiFetch(`/api/forms/${form.id}/webhook-logs`);
+        if (res.ok) {
+          const data = await res.json();
+          setWebhookLogs(data);
+        }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showNotification('error', 'Erro ao carregar histórico de webhooks.');
+      showNotification('error', 'Erro ao carregar histórico de webhooks: ' + err.message);
     } finally {
       setLoadingLogs(false);
     }
