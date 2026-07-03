@@ -4,8 +4,73 @@ import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import { createClient } from "@supabase/supabase-js";
 
 dotenv.config();
+
+const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+
+function getSupabaseClient(req: express.Request) {
+  const url = req.headers["x-supabase-url"] as string || SUPABASE_URL;
+  const key = req.headers["x-supabase-anon-key"] as string || SUPABASE_ANON_KEY;
+  
+  const isConfigured = !!(url && key && !url.includes("your-project") && url !== "https://placeholder-project.supabase.co");
+  if (!isConfigured) return null;
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.substring(7);
+    return createClient(url, key, {
+      auth: {
+        persistSession: false
+      },
+      global: {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      }
+    });
+  }
+  return createClient(url, key, {
+    auth: {
+      persistSession: false
+    }
+  });
+}
+
+function getSupabaseAdmin(req: express.Request) {
+  const url = req.headers["x-supabase-url"] as string || SUPABASE_URL;
+  const key = req.headers["x-supabase-anon-key"] as string || SUPABASE_ANON_KEY;
+  const serviceKey = SUPABASE_SERVICE_ROLE_KEY || key;
+
+  const isConfigured = !!(url && key && !url.includes("your-project") && url !== "https://placeholder-project.supabase.co");
+  if (!isConfigured) return null;
+
+  return createClient(url, serviceKey, {
+    auth: {
+      persistSession: false
+    }
+  });
+}
+
+async function getSupabaseUser(req: express.Request) {
+  const client = getSupabaseClient(req);
+  if (!client) return null;
+  const authHeader = req.headers.authorization;
+  if (!authHeader) return null;
+  try {
+    const { data: { user }, error } = await client.auth.getUser();
+    if (error || !user) {
+      return null;
+    }
+    return user;
+  } catch (err) {
+    console.error("Error fetching user from Supabase:", err);
+    return null;
+  }
+}
 
 const app = express();
 const PORT = 3000;
@@ -175,137 +240,389 @@ function saveDb(data: any) {
 // --- API ENDPOINTS ---
 
 // GET /api/forms - Get all forms
-app.get("/api/forms", (req, res) => {
-  const db = getDb();
-  res.json(db.forms);
+app.get("/api/forms", async (req, res) => {
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("forms")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      console.error("Error fetching forms from Supabase:", error);
+      return res.status(500).json({ error: error.message });
+    }
+
+    const camelCaseForms = data.map((form: any) => ({
+      id: form.id,
+      title: form.title,
+      description: form.description,
+      theme: form.theme,
+      questions: form.questions,
+      webhookUrl: form.webhook_url,
+      webhookSecret: form.webhook_secret,
+      views: form.views,
+      submissionsCount: form.submissions_count,
+      createdAt: form.created_at
+    }));
+
+    return res.json(camelCaseForms);
+  } else {
+    const db = getDb();
+    res.json(db.forms);
+  }
 });
 
 // GET /api/forms/:id - Get a single form
-app.get("/api/forms/:id", (req, res) => {
-  const db = getDb();
-  const form = db.forms.find((f: any) => f.id === req.params.id);
-  if (!form) {
-    return res.status(404).json({ error: "Formulário não encontrado" });
+app.get("/api/forms/:id", async (req, res) => {
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("forms")
+      .select("*")
+      .eq("id", req.params.id)
+      .single();
+
+    if (error) {
+      console.error(`Error fetching form ${req.params.id} from Supabase:`, error);
+      return res.status(404).json({ error: "Formulário não encontrado ou você não tem acesso." });
+    }
+
+    return res.json({
+      id: data.id,
+      title: data.title,
+      description: data.description,
+      theme: data.theme,
+      questions: data.questions,
+      webhookUrl: data.webhook_url,
+      webhookSecret: data.webhook_secret,
+      views: data.views,
+      submissionsCount: data.submissions_count,
+      createdAt: data.created_at
+    });
+  } else {
+    const db = getDb();
+    const form = db.forms.find((f: any) => f.id === req.params.id);
+    if (!form) {
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+    res.json(form);
   }
-  res.json(form);
 });
 
 // GET /api/public/forms/:id - Get form info safely (excluding webhook URL and secrets)
-app.get("/api/public/forms/:id", (req, res) => {
-  const db = getDb();
-  const form = db.forms.find((f: any) => f.id === req.params.id);
-  if (!form) {
-    return res.status(404).json({ error: "Formulário não encontrado" });
+app.get("/api/public/forms/:id", async (req, res) => {
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("forms")
+      .select("id, title, description, theme, questions, views, submissions_count, created_at")
+      .eq("id", req.params.id)
+      .single();
+
+    if (error) {
+      console.error(`Error fetching public form ${req.params.id} from Supabase:`, error);
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+
+    return res.json({
+      id: data.id,
+      title: data.title,
+      description: data.description,
+      theme: data.theme,
+      questions: data.questions,
+      views: data.views,
+      submissionsCount: data.submissions_count,
+      createdAt: data.created_at
+    });
+  } else {
+    const db = getDb();
+    const form = db.forms.find((f: any) => f.id === req.params.id);
+    if (!form) {
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+    const { webhookUrl, webhookSecret, ...publicForm } = form;
+    res.json(publicForm);
   }
-  
-  // Clone and exclude webhookUrl and webhookSecret to prevent credential leak on public pages
-  const { webhookUrl, webhookSecret, ...publicForm } = form;
-  res.json(publicForm);
 });
 
 // POST /api/forms/:id/view - Record a view
-app.post("/api/forms/:id/view", (req, res) => {
-  const db = getDb();
-  const form = db.forms.find((f: any) => f.id === req.params.id);
-  if (form) {
-    form.views = (form.views || 0) + 1;
-    saveDb(db);
-    return res.json({ success: true, views: form.views });
+app.post("/api/forms/:id/view", async (req, res) => {
+  const supabaseAdmin = getSupabaseAdmin(req);
+  if (supabaseAdmin) {
+    const { data, error: fetchError } = await supabaseAdmin
+      .from("forms")
+      .select("views")
+      .eq("id", req.params.id)
+      .single();
+
+    if (fetchError || !data) {
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+
+    const nextViews = (data.views || 0) + 1;
+
+    const { error: updateError } = await supabaseAdmin
+      .from("forms")
+      .update({ views: nextViews })
+      .eq("id", req.params.id);
+
+    if (updateError) {
+      console.error("Error updating views in Supabase:", updateError);
+      return res.status(500).json({ error: updateError.message });
+    }
+
+    return res.json({ success: true, views: nextViews });
+  } else {
+    const db = getDb();
+    const form = db.forms.find((f: any) => f.id === req.params.id);
+    if (form) {
+      form.views = (form.views || 0) + 1;
+      saveDb(db);
+      return res.json({ success: true, views: form.views });
+    }
+    res.status(404).json({ error: "Formulário não encontrado" });
   }
-  res.status(404).json({ error: "Formulário não encontrado" });
 });
 
 // POST /api/forms - Create a form
-app.post("/api/forms", (req, res) => {
-  const db = getDb();
+app.post("/api/forms", async (req, res) => {
   const { title, description, questions, theme, webhookUrl, webhookSecret } = req.body;
 
   if (!title) {
     return res.status(400).json({ error: "O título do formulário é obrigatório" });
   }
 
-  const newForm = {
-    id: "form_" + Math.random().toString(36).substr(2, 9),
-    title,
-    description: description || "",
-    questions: questions || [],
-    theme: theme || {
-      primaryColor: "#4F46E5",
-      backgroundColor: "#F9FAFB",
-      textColor: "#111827",
-      accentColor: "#F3F4F6"
-    },
-    webhookUrl: webhookUrl || "",
-    webhookSecret: webhookSecret || "",
-    createdAt: new Date().toISOString(),
-    views: 0,
-    submissionsCount: 0
+  const formId = "form_" + Math.random().toString(36).substr(2, 9);
+  const defaultTheme = theme || {
+    primaryColor: "#4F46E5",
+    backgroundColor: "#F9FAFB",
+    textColor: "#111827",
+    accentColor: "#F3F4F6"
   };
 
-  db.forms.push(newForm);
-  saveDb(db);
-  res.status(201).json(newForm);
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const user = await getSupabaseUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Não autorizado. Por favor faça login novamente." });
+    }
+
+    const { data, error } = await supabase
+      .from("forms")
+      .insert({
+        id: formId,
+        user_id: user.id,
+        title,
+        description: description || "",
+        questions: questions || [],
+        theme: defaultTheme,
+        webhook_url: webhookUrl || "",
+        webhook_secret: webhookSecret || ""
+      })
+      .select()
+      .single();
+
+    if (error) {
+      console.error("Error creating form in Supabase:", error);
+      return res.status(500).json({ error: error.message });
+    }
+
+    return res.status(201).json({
+      id: data.id,
+      title: data.title,
+      description: data.description,
+      theme: data.theme,
+      questions: data.questions,
+      webhookUrl: data.webhook_url,
+      webhookSecret: data.webhook_secret,
+      views: data.views,
+      submissionsCount: data.submissions_count,
+      createdAt: data.created_at
+    });
+  } else {
+    const db = getDb();
+    const newForm = {
+      id: formId,
+      title,
+      description: description || "",
+      questions: questions || [],
+      theme: defaultTheme,
+      webhookUrl: webhookUrl || "",
+      webhookSecret: webhookSecret || "",
+      createdAt: new Date().toISOString(),
+      views: 0,
+      submissionsCount: 0
+    };
+
+    db.forms.push(newForm);
+    saveDb(db);
+    res.status(201).json(newForm);
+  }
 });
 
 // PUT /api/forms/:id - Update a form
-app.put("/api/forms/:id", (req, res) => {
-  const db = getDb();
-  const index = db.forms.findIndex((f: any) => f.id === req.params.id);
-
-  if (index === -1) {
-    return res.status(404).json({ error: "Formulário não encontrado" });
-  }
-
-  const currentForm = db.forms[index];
+app.put("/api/forms/:id", async (req, res) => {
   const { title, description, questions, theme, webhookUrl, webhookSecret } = req.body;
 
-  db.forms[index] = {
-    ...currentForm,
-    title: title !== undefined ? title : currentForm.title,
-    description: description !== undefined ? description : currentForm.description,
-    questions: questions !== undefined ? questions : currentForm.questions,
-    theme: theme !== undefined ? theme : currentForm.theme,
-    webhookUrl: webhookUrl !== undefined ? webhookUrl : currentForm.webhookUrl,
-    webhookSecret: webhookSecret !== undefined ? webhookSecret : currentForm.webhookSecret,
-  };
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const updateData: Record<string, any> = {};
+    if (title !== undefined) updateData.title = title;
+    if (description !== undefined) updateData.description = description;
+    if (questions !== undefined) updateData.questions = questions;
+    if (theme !== undefined) updateData.theme = theme;
+    if (webhookUrl !== undefined) updateData.webhook_url = webhookUrl;
+    if (webhookSecret !== undefined) updateData.webhook_secret = webhookSecret;
 
-  saveDb(db);
-  res.json(db.forms[index]);
+    const { data, error } = await supabase
+      .from("forms")
+      .update(updateData)
+      .eq("id", req.params.id)
+      .select()
+      .single();
+
+    if (error) {
+      console.error("Error updating form in Supabase:", error);
+      return res.status(500).json({ error: "Não foi possível atualizar o formulário ou você não tem permissão." });
+    }
+
+    return res.json({
+      id: data.id,
+      title: data.title,
+      description: data.description,
+      theme: data.theme,
+      questions: data.questions,
+      webhookUrl: data.webhook_url,
+      webhookSecret: data.webhook_secret,
+      views: data.views,
+      submissionsCount: data.submissions_count,
+      createdAt: data.created_at
+    });
+  } else {
+    const db = getDb();
+    const index = db.forms.findIndex((f: any) => f.id === req.params.id);
+
+    if (index === -1) {
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+
+    const currentForm = db.forms[index];
+
+    db.forms[index] = {
+      ...currentForm,
+      title: title !== undefined ? title : currentForm.title,
+      description: description !== undefined ? description : currentForm.description,
+      questions: questions !== undefined ? questions : currentForm.questions,
+      theme: theme !== undefined ? theme : currentForm.theme,
+      webhookUrl: webhookUrl !== undefined ? webhookUrl : currentForm.webhookUrl,
+      webhookSecret: webhookSecret !== undefined ? webhookSecret : currentForm.webhookSecret,
+    };
+
+    saveDb(db);
+    res.json(db.forms[index]);
+  }
 });
 
 // DELETE /api/forms/:id - Delete a form
-app.delete("/api/forms/:id", (req, res) => {
-  const db = getDb();
-  const initialCount = db.forms.length;
-  db.forms = db.forms.filter((f: any) => f.id !== req.params.id);
+app.delete("/api/forms/:id", async (req, res) => {
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const { error } = await supabase
+      .from("forms")
+      .delete()
+      .eq("id", req.params.id);
 
-  if (db.forms.length === initialCount) {
-    return res.status(404).json({ error: "Formulário não encontrado" });
+    if (error) {
+      console.error("Error deleting form from Supabase:", error);
+      return res.status(500).json({ error: "Não foi possível remover o formulário ou você não tem permissão." });
+    }
+
+    return res.json({ success: true, message: "Formulário removido com sucesso" });
+  } else {
+    const db = getDb();
+    const initialCount = db.forms.length;
+    db.forms = db.forms.filter((f: any) => f.id !== req.params.id);
+
+    if (db.forms.length === initialCount) {
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+
+    db.submissions = db.submissions.filter((s: any) => s.formId !== req.params.id);
+    db.webhookLogs = db.webhookLogs.filter((l: any) => l.formId !== req.params.id);
+
+    saveDb(db);
+    res.json({ success: true, message: "Formulário removido com sucesso" });
   }
-
-  // Also clean up submissions and logs
-  db.submissions = db.submissions.filter((s: any) => s.formId !== req.params.id);
-  db.webhookLogs = db.webhookLogs.filter((l: any) => l.formId !== req.params.id);
-
-  saveDb(db);
-  res.json({ success: true, message: "Formulário removido com sucesso" });
 });
 
 // GET /api/forms/:id/submissions - Get submissions for a form
-app.get("/api/forms/:id/submissions", (req, res) => {
-  const db = getDb();
-  const subs = db.submissions.filter((s: any) => s.formId === req.params.id);
-  // Sort from newest to oldest
-  subs.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  res.json(subs);
+app.get("/api/forms/:id/submissions", async (req, res) => {
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("submissions")
+      .select("*")
+      .eq("form_id", req.params.id)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      console.error("Error fetching submissions from Supabase:", error);
+      return res.status(500).json({ error: error.message });
+    }
+
+    const camelCaseSubs = data.map((s: any) => ({
+      id: s.id,
+      formId: s.form_id,
+      answers: s.answers,
+      createdAt: s.created_at,
+      webhookStatus: s.webhook_status,
+      webhookStatusCode: s.webhook_status_code,
+      webhookResponse: s.webhook_response
+    }));
+
+    return res.json(camelCaseSubs);
+  } else {
+    const db = getDb();
+    const subs = db.submissions.filter((s: any) => s.formId === req.params.id);
+    subs.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    res.json(subs);
+  }
 });
 
 // GET /api/forms/:id/webhook-logs - Get webhook logs for a form
-app.get("/api/forms/:id/webhook-logs", (req, res) => {
-  const db = getDb();
-  const logs = db.webhookLogs.filter((l: any) => l.formId === req.params.id);
-  logs.sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  res.json(logs);
+app.get("/api/forms/:id/webhook-logs", async (req, res) => {
+  const supabase = getSupabaseClient(req);
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("webhook_logs")
+      .select("*")
+      .eq("form_id", req.params.id)
+      .order("timestamp", { ascending: false });
+
+    if (error) {
+      console.error("Error fetching webhook logs from Supabase:", error);
+      return res.status(500).json({ error: error.message });
+    }
+
+    const camelCaseLogs = data.map((l: any) => ({
+      id: l.id,
+      formId: l.form_id,
+      submissionId: l.submission_id,
+      url: l.url,
+      payload: l.payload,
+      statusCode: l.status_code,
+      responseBody: l.response_body,
+      timestamp: l.timestamp
+    }));
+
+    return res.json(camelCaseLogs);
+  } else {
+    const db = getDb();
+    const logs = db.webhookLogs.filter((l: any) => l.formId === req.params.id);
+    logs.sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    res.json(logs);
+  }
 });
 
 // POST /api/test-webhook - Directly trigger a test webhook
@@ -385,11 +702,36 @@ function checkRateLimit(ip: string): boolean {
 
 // POST /api/forms/:id/submit - Submit answers & trigger webhook
 app.post("/api/forms/:id/submit", async (req, res) => {
-  const db = getDb();
-  const form = db.forms.find((f: any) => f.id === req.params.id);
+  let form: any;
 
-  if (!form) {
-    return res.status(404).json({ error: "Formulário não encontrado" });
+  const supabaseAdmin = getSupabaseAdmin(req);
+  if (supabaseAdmin) {
+    const { data, error } = await supabaseAdmin
+      .from("forms")
+      .select("*")
+      .eq("id", req.params.id)
+      .single();
+
+    if (error || !data) {
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+
+    form = {
+      id: data.id,
+      title: data.title,
+      description: data.description,
+      questions: data.questions,
+      webhookUrl: data.webhook_url,
+      webhookSecret: data.webhook_secret,
+      submissionsCount: data.submissions_count
+    };
+  } else {
+    const db = getDb();
+    const localForm = db.forms.find((f: any) => f.id === req.params.id);
+    if (!localForm) {
+      return res.status(404).json({ error: "Formulário não encontrado" });
+    }
+    form = localForm;
   }
 
   const { answers, honeypot } = req.body;
@@ -397,7 +739,6 @@ app.post("/api/forms/:id/submit", async (req, res) => {
   // 1. Honeypot check (Bot protection)
   if (honeypot) {
     console.warn(`[Security Alert] Honeypot triggered by IP: ${req.socket.remoteAddress} on form ${form.id}`);
-    // Respond with success to trick the bot, but do not save or trigger webhooks
     return res.json({
       success: true,
       submissionId: "sub_fake" + Math.random().toString(36).substr(2, 9),
@@ -442,7 +783,6 @@ app.post("/api/forms/:id/submit", async (req, res) => {
   const submittedAt = new Date().toISOString();
 
   // Map answers to highly-readable payload for webhooks
-  // Format: Answers in array of { questionId, questionTitle, questionType, answer }
   const webhookAnswers = form.questions.map((q: any) => ({
     questionId: q.id,
     questionTitle: q.title,
@@ -457,7 +797,7 @@ app.post("/api/forms/:id/submit", async (req, res) => {
     submissionId,
     submittedAt,
     answers: webhookAnswers,
-    rawAnswers: answers // keep raw dictionary structure as well
+    rawAnswers: answers
   };
 
   let webhookStatus: 'none' | 'success' | 'failed' = 'none';
@@ -489,53 +829,110 @@ app.post("/api/forms/:id/submit", async (req, res) => {
       webhookStatus = response.ok ? 'success' : 'failed';
 
       // Log webhook event
-      const logEntry = {
-        id: "log_" + Math.random().toString(36).substr(2, 9),
-        formId: form.id,
-        submissionId,
-        url: form.webhookUrl,
-        payload: webhookPayload,
-        statusCode: response.status,
-        responseBody: webhookResponseText.substring(0, 1000),
-        timestamp: submittedAt
-      };
-      db.webhookLogs.push(logEntry);
+      if (supabaseAdmin) {
+        await supabaseAdmin
+          .from("webhook_logs")
+          .insert({
+            id: "log_" + Math.random().toString(36).substr(2, 9),
+            form_id: form.id,
+            submission_id: submissionId,
+            url: form.webhookUrl,
+            payload: webhookPayload,
+            status_code: response.status,
+            response_body: webhookResponseText.substring(0, 1000),
+            timestamp: submittedAt
+          });
+      } else {
+        const db = getDb();
+        const logEntry = {
+          id: "log_" + Math.random().toString(36).substr(2, 9),
+          formId: form.id,
+          submissionId,
+          url: form.webhookUrl,
+          payload: webhookPayload,
+          statusCode: response.status,
+          responseBody: webhookResponseText.substring(0, 1000),
+          timestamp: submittedAt
+        };
+        db.webhookLogs.push(logEntry);
+        saveDb(db);
+      }
 
     } catch (err: any) {
       webhookStatus = 'failed';
       webhookResponseText = err.message || "Erro ao conectar com o Webhook";
       
-      const logEntry = {
-        id: "log_" + Math.random().toString(36).substr(2, 9),
-        formId: form.id,
-        submissionId,
-        url: form.webhookUrl,
-        payload: webhookPayload,
-        statusCode: 0,
-        responseBody: webhookResponseText,
-        timestamp: submittedAt
-      };
-      db.webhookLogs.push(logEntry);
+      if (supabaseAdmin) {
+        await supabaseAdmin
+          .from("webhook_logs")
+          .insert({
+            id: "log_" + Math.random().toString(36).substr(2, 9),
+            form_id: form.id,
+            submission_id: submissionId,
+            url: form.webhookUrl,
+            payload: webhookPayload,
+            status_code: 0,
+            response_body: webhookResponseText,
+            timestamp: submittedAt
+          });
+      } else {
+        const db = getDb();
+        const logEntry = {
+          id: "log_" + Math.random().toString(36).substr(2, 9),
+          formId: form.id,
+          submissionId,
+          url: form.webhookUrl,
+          payload: webhookPayload,
+          statusCode: 0,
+          responseBody: webhookResponseText,
+          timestamp: submittedAt
+        };
+        db.webhookLogs.push(logEntry);
+        saveDb(db);
+      }
     }
   }
 
-  // Save submission
-  const newSubmission = {
-    id: submissionId,
-    formId: form.id,
-    answers,
-    createdAt: submittedAt,
-    webhookStatus,
-    webhookStatusCode,
-    webhookResponse: webhookResponseText.substring(0, 500)
-  };
+  // Save submission & Increment count
+  if (supabaseAdmin) {
+    // 1. Insert submission
+    await supabaseAdmin
+      .from("submissions")
+      .insert({
+        id: submissionId,
+        form_id: form.id,
+        answers,
+        webhook_status: webhookStatus,
+        webhook_status_code: webhookStatusCode,
+        webhook_response: webhookResponseText.substring(0, 500),
+        created_at: submittedAt
+      });
 
-  db.submissions.push(newSubmission);
-  
-  // Increment submission count
-  form.submissionsCount = (form.submissionsCount || 0) + 1;
+    // 2. Increment submission count
+    const nextSubmissionsCount = (form.submissionsCount || 0) + 1;
+    await supabaseAdmin
+      .from("forms")
+      .update({ submissions_count: nextSubmissionsCount })
+      .eq("id", form.id);
 
-  saveDb(db);
+  } else {
+    const db = getDb();
+    const localForm = db.forms.find((f: any) => f.id === req.params.id);
+    const newSubmission = {
+      id: submissionId,
+      formId: form.id,
+      answers,
+      createdAt: submittedAt,
+      webhookStatus,
+      webhookStatusCode,
+      webhookResponse: webhookResponseText.substring(0, 500)
+    };
+    db.submissions.push(newSubmission);
+    if (localForm) {
+      localForm.submissionsCount = (localForm.submissionsCount || 0) + 1;
+    }
+    saveDb(db);
+  }
 
   res.json({
     success: true,

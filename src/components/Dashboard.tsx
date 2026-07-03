@@ -25,15 +25,46 @@ import {
   TrendingUp,
   RefreshCw,
   Copy,
-  Send
+  Send,
+  LogOut,
+  Lock,
+  Mail,
+  Database,
+  Sliders,
+  ShieldCheck
 } from 'lucide-react';
 import { Form, Question, QuestionType, FormTheme } from '../types';
+import { 
+  supabase, 
+  isSupabaseConfigured, 
+  getSupabaseHeaders, 
+  saveLocalSupabaseConfig, 
+  clearLocalSupabaseConfig, 
+  supabaseUrl, 
+  supabaseAnonKey 
+} from '../lib/supabase';
 
 export default function Dashboard() {
   const [forms, setForms] = useState<Form[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'forms' | 'builder' | 'submissions' | 'webhooks'>('forms');
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Auth States
+  const [session, setSession] = useState<any>(null);
+  const [user, setUser] = useState<any>(null);
+  const [localSession, setLocalSession] = useState<any>(() => {
+    return typeof window !== 'undefined' ? localStorage.getItem('FORMFLOW_DEMO_LOGGED_IN') : null;
+  });
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  // Dynamic Supabase config states
+  const [configUrl, setConfigUrl] = useState(supabaseUrl || '');
+  const [configKey, setConfigKey] = useState(supabaseAnonKey || '');
+  const [showConfigPanel, setShowConfigPanel] = useState(false);
 
   // Builder States
   const [selectedForm, setSelectedForm] = useState<Form | null>(null);
@@ -69,11 +100,130 @@ export default function Dashboard() {
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [testResult, setTestResult] = useState<any | null>(null);
 
+  const isLoggedIn = !!(session || localSession);
+
+  // Authorized API Request Helper
+  const apiFetch = async (url: string, options: any = {}) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...getSupabaseHeaders(),
+      ...(options.headers || {})
+    };
+    if (session?.access_token) {
+      headers['Authorization'] = `Bearer ${session.access_token}`;
+    }
+    return fetch(url, {
+      ...options,
+      headers
+    });
+  };
+
+  // Set up auth state listeners
+  useEffect(() => {
+    if (isSupabaseConfigured) {
+      // Get current session
+      supabase.auth.getSession().then(({ data: { session } }) => {
+        setSession(session);
+        setUser(session?.user ?? null);
+      });
+
+      // Listen for auth state changes
+      const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+        setSession(session);
+        setUser(session?.user ?? null);
+      });
+
+      return () => subscription.unsubscribe();
+    }
+  }, []);
+
+  // Handle Sign-In or Sign-Up with Supabase Auth
+  const handleAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authEmail.trim() || !authPassword.trim()) {
+      showNotification('error', 'Por favor, preencha todos os campos.');
+      return;
+    }
+    if (authPassword.length < 6) {
+      showNotification('error', 'A senha deve conter pelo menos 6 caracteres.');
+      return;
+    }
+
+    try {
+      setAuthLoading(true);
+      if (isSignUp) {
+        const { data, error } = await supabase.auth.signUp({
+          email: authEmail,
+          password: authPassword,
+        });
+        if (error) throw error;
+        
+        if (data.user && data.session) {
+          showNotification('success', 'Cadastro realizado e login efetuado com sucesso!');
+        } else {
+          showNotification('success', 'Cadastro realizado com sucesso! Verifique seu e-mail de confirmação.');
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: authEmail,
+          password: authPassword,
+        });
+        if (error) throw error;
+        showNotification('success', 'Acesso autorizado com sucesso!');
+      }
+    } catch (err: any) {
+      console.error(err);
+      showNotification('error', err.message || 'Erro ao processar autenticação.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  // Handle local offline bypass login
+  const handleDemoLogin = () => {
+    localStorage.setItem('FORMFLOW_DEMO_LOGGED_IN', 'true');
+    setLocalSession('true');
+    setUser({ email: 'demo@formflow.local', id: 'demo-user-id' });
+    showNotification('success', 'Acessando no modo de demonstração offline.');
+  };
+
+  // Dynamic config save
+  const handleSaveConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!configUrl.trim() || !configKey.trim()) {
+      showNotification('error', 'Preencha a URL e a Anon Key do Supabase.');
+      return;
+    }
+    saveLocalSupabaseConfig(configUrl, configKey);
+    showNotification('success', 'Conexão Supabase salva com sucesso! Recarregando...');
+  };
+
+  const handleClearConfig = () => {
+    clearLocalSupabaseConfig();
+    showNotification('success', 'Conexão Supabase redefinida. Recarregando...');
+  };
+
+  // Sign out handler
+  const handleLogout = async () => {
+    try {
+      if (session) {
+        await supabase.auth.signOut();
+      }
+      localStorage.removeItem('FORMFLOW_DEMO_LOGGED_IN');
+      setLocalSession(null);
+      setUser(null);
+      showNotification('success', 'Sessão encerrada com sucesso.');
+    } catch (err: any) {
+      console.error(err);
+      showNotification('error', 'Erro ao encerrar sessão.');
+    }
+  };
+
   // Load All Forms
   const loadForms = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/forms');
+      const res = await apiFetch('/api/forms');
       if (res.ok) {
         const data = await res.json();
         setForms(data);
@@ -87,8 +237,13 @@ export default function Dashboard() {
   };
 
   useEffect(() => {
-    loadForms();
-  }, []);
+    if (isLoggedIn) {
+      loadForms();
+    } else {
+      setForms([]);
+      setLoading(false);
+    }
+  }, [session, localSession]);
 
   const showNotification = (type: 'success' | 'error', message: string) => {
     setNotification({ type, message });
@@ -155,7 +310,7 @@ export default function Dashboard() {
 
     try {
       setAiGenerating(true);
-      const res = await fetch('/api/generate-form', {
+      const res = await apiFetch('/api/generate-form', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: aiPrompt })
@@ -228,14 +383,14 @@ export default function Dashboard() {
       let res;
       if (selectedForm) {
         // Edit Mode
-        res = await fetch(`/api/forms/${selectedForm.id}`, {
+        res = await apiFetch(`/api/forms/${selectedForm.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
       } else {
         // Create Mode
-        res = await fetch('/api/forms', {
+        res = await apiFetch('/api/forms', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -263,7 +418,7 @@ export default function Dashboard() {
     }
 
     try {
-      const res = await fetch(`/api/forms/${id}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/forms/${id}`, { method: 'DELETE' });
       if (res.ok) {
         showNotification('success', 'Formulário excluído com sucesso.');
         loadForms();
@@ -282,7 +437,7 @@ export default function Dashboard() {
     setActiveTab('submissions');
     try {
       setLoadingSubmissions(true);
-      const res = await fetch(`/api/forms/${form.id}/submissions`);
+      const res = await apiFetch(`/api/forms/${form.id}/submissions`);
       if (res.ok) {
         const data = await res.json();
         setSubmissions(data);
@@ -304,7 +459,7 @@ export default function Dashboard() {
     setTestResult(null);
     try {
       setLoadingLogs(true);
-      const res = await fetch(`/api/forms/${form.id}/webhook-logs`);
+      const res = await apiFetch(`/api/forms/${form.id}/webhook-logs`);
       if (res.ok) {
         const data = await res.json();
         setWebhookLogs(data);
@@ -351,7 +506,7 @@ export default function Dashboard() {
         test: true
       };
 
-      const res = await fetch('/api/test-webhook', {
+      const res = await apiFetch('/api/test-webhook', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -382,6 +537,222 @@ export default function Dashboard() {
     navigator.clipboard.writeText(text);
     showNotification('success', 'Link copiado para a área de transferência!');
   };
+
+  if (!isLoggedIn) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 font-sans">
+        <AnimatePresence>
+          {notification && (
+            <motion.div 
+              initial={{ opacity: 0, y: -50 }}
+              animate={{ opacity: 1, y: 16 }}
+              exit={{ opacity: 0, y: -50 }}
+              className={`fixed top-4 left-1/2 transform -translate-x-1/2 z-50 px-6 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 font-medium text-sm text-white ${
+                notification.type === 'success' ? 'bg-emerald-600' : 'bg-rose-600'
+              }`}
+            >
+              {notification.type === 'success' ? <Check className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+              <span>{notification.message}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <div className="max-w-md w-full space-y-6">
+          <motion.div 
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="bg-white p-8 rounded-3xl border border-slate-200 shadow-xl space-y-6"
+          >
+            <div className="text-center space-y-2">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-black text-xl shadow-lg shadow-indigo-100 mx-auto">
+                FF
+              </div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-950">FormFlow</h1>
+              <p className="text-sm text-slate-500">
+                Acesse seu painel exclusivo de formulários para o Hermes Agent.
+              </p>
+            </div>
+
+            {/* Check if Supabase has been configured */}
+            {isSupabaseConfigured ? (
+              <div className="space-y-6">
+                <div className="bg-emerald-50 border border-emerald-100 p-3 rounded-2xl flex items-center gap-2.5 text-xs text-emerald-800 font-medium">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div>
+                    Banco de Dados Supabase Conectado
+                    {localStorage.getItem('FORMFLOW_SUPABASE_URL') && (
+                      <button 
+                        onClick={handleClearConfig}
+                        className="ml-2 underline hover:text-rose-700 cursor-pointer"
+                      >
+                        (Desconectar)
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <form onSubmit={handleAuth} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-500 uppercase block">E-mail</label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+                      <input
+                        type="email"
+                        value={authEmail}
+                        onChange={(e) => setAuthEmail(e.target.value)}
+                        placeholder="seu@email.com"
+                        className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-medium text-slate-800"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-500 uppercase block">Senha (mínimo 6 caracteres)</label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+                      <input
+                        type="password"
+                        value={authPassword}
+                        onChange={(e) => setAuthPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-medium text-slate-800"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white font-bold rounded-xl shadow-lg shadow-indigo-150 transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {authLoading ? (
+                      <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <>
+                        <span>{isSignUp ? 'Cadastrar e Entrar' : 'Acessar Painel'}</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                <div className="text-center pt-2 border-t border-slate-100 flex flex-col gap-2">
+                  <button
+                    onClick={() => setIsSignUp(!isSignUp)}
+                    className="text-sm font-semibold text-indigo-600 hover:text-indigo-700 transition cursor-pointer"
+                  >
+                    {isSignUp ? 'Já tem uma conta? Faça login' : 'Não tem uma conta? Cadastre-se'}
+                  </button>
+                  
+                  <button
+                    onClick={() => setShowConfigPanel(true)}
+                    className="text-xs font-medium text-slate-400 hover:text-slate-600 transition cursor-pointer"
+                  >
+                    Reconfigurar conexão do banco de dados
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="bg-amber-50 border border-amber-100 p-4 rounded-2xl space-y-2 text-xs text-amber-800 font-medium">
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertCircle className="w-4.5 h-4.5 text-amber-600 shrink-0" />
+                    Banco de Dados Supabase não Configurado
+                  </div>
+                  <p className="leading-relaxed">
+                    Nenhuma variável de ambiente encontrada para o Supabase. Para utilizar contas reais e manter os formulários de leads salvos na nuvem, configure abaixo ou acesse no modo offline.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5 pt-2">
+                  <button
+                    onClick={handleDemoLogin}
+                    className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl shadow-md transition duration-150 flex items-center justify-center gap-2 cursor-pointer text-sm"
+                  >
+                    <Sliders className="w-4.5 h-4.5" />
+                    Entrar no Modo de Demonstração (Local)
+                  </button>
+
+                  <div className="relative flex py-2 items-center">
+                    <div className="flex-grow border-t border-slate-200"></div>
+                    <span className="flex-shrink mx-4 text-slate-400 text-[10px] font-bold uppercase tracking-wider">Ou Conecte seu Supabase</span>
+                    <div className="flex-grow border-t border-slate-200"></div>
+                  </div>
+
+                  <button
+                    onClick={() => setShowConfigPanel(true)}
+                    className="w-full py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs transition duration-150 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Database className="w-4 h-4 text-indigo-600" />
+                    Inserir Credenciais do Supabase
+                  </button>
+                </div>
+              </div>
+            )}
+          </motion.div>
+
+          {/* Configuration modal panel */}
+          <AnimatePresence>
+            {showConfigPanel && (
+              <motion.div 
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 10 }}
+                className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xl space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                    <Database className="w-4 h-4 text-indigo-600" />
+                    Configuração Supabase
+                  </h3>
+                  <button 
+                    onClick={() => setShowConfigPanel(false)}
+                    className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg"
+                  >
+                    Fechar
+                  </button>
+                </div>
+                
+                <form onSubmit={handleSaveConfig} className="space-y-3.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold text-slate-500 uppercase">Supabase Project URL</label>
+                    <input
+                      type="url"
+                      value={configUrl}
+                      onChange={(e) => setConfigUrl(e.target.value)}
+                      placeholder="https://xxxx.supabase.co"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none"
+                      required
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold text-slate-500 uppercase">Supabase Anon Key</label>
+                    <textarea
+                      value={configKey}
+                      onChange={(e) => setConfigKey(e.target.value)}
+                      placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none h-16 resize-none"
+                      required
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-md transition duration-150"
+                  >
+                    Salvar e Recarregar Painel
+                  </button>
+                </form>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans">
@@ -417,7 +788,7 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setActiveTab('forms')}
               className={`px-4 py-2 rounded-xl text-sm font-semibold transition-all duration-150 flex items-center gap-2 cursor-pointer ${
@@ -437,6 +808,23 @@ export default function Dashboard() {
               <Plus className="w-4 h-4" />
               Criar Formulário
             </button>
+
+            {user && (
+              <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
+                <div className="hidden md:flex flex-col text-right">
+                  <span className="text-xs font-bold text-slate-800 leading-none">{user.email}</span>
+                  <span className="text-[10px] text-slate-400 font-medium mt-0.5">Usuário Autenticado</span>
+                </div>
+                <button
+                  onClick={handleLogout}
+                  className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition duration-150 cursor-pointer"
+                  title="Sair da Conta"
+                  id="logout-btn"
+                >
+                  <LogOut className="w-5 h-5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </header>
