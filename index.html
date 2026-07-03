@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>My Google AI Studio App</title>
+    <script>
+      // Global error listener to help debug blank screen issues
+      window.addEventListener('error', function(e) {
+        showOverlayError('Uncaught Error: ' + e.message + ' at ' + e.filename + ':' + e.lineno + ':' + e.colno);
+      });
+      window.addEventListener('unhandledrejection', function(e) {
+        showOverlayError('Unhandled Promise Rejection: ' + (e.reason ? e.reason.message || e.reason : e));
+      });
+      function showOverlayError(msg) {
+        var errDiv = document.getElementById('debug-error-overlay');
+        if (!errDiv) {
+          errDiv = document.createElement('div');
+          errDiv.id = 'debug-error-overlay';
+          errDiv.style.position = 'fixed';
+          errDiv.style.bottom = '10px';
+          errDiv.style.right = '10px';
+          errDiv.style.backgroundColor = '#fee2e2';
+          errDiv.style.border = '2px solid #ef4444';
+          errDiv.style.color = '#991b1b';
+          errDiv.style.padding = '15px';
+          errDiv.style.borderRadius = '8px';
+          errDiv.style.fontFamily = 'monospace';
+          errDiv.style.fontSize = '12px';
+          errDiv.style.zIndex = '999999';
+          errDiv.style.maxWidth = '400px';
+          errDiv.style.whiteSpace = 'pre-wrap';
+          errDiv.style.boxShadow = '0 10px 15px -3px rgba(0, 0, 0, 0.1)';
+          document.body.appendChild(errDiv);
+        }
+        errDiv.textContent = msg;
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

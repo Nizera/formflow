@@ -1,0 +1,6 @@
+{
+  "name": "FormFlow - Construtor de Formulários",
+  "description": "Crie formulários interativos estilo Typeform de alta conversão com IA e configure webhooks com Hermes Agent para ligar para seus leads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
