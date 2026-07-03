@@ -13,6 +13,7 @@ import {
   Sparkles 
 } from 'lucide-react';
 import { Form, Question, Submission } from '../types';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
 interface FormViewerProps {
   formId: string;
@@ -47,15 +48,48 @@ export default function FormViewer({ formId }: FormViewerProps) {
     async function loadForm() {
       try {
         setLoading(true);
-        // Record view first
-        await fetch(`/api/forms/${formId}/view`, { method: 'POST' });
-        
-        const res = await fetch(`/api/public/forms/${formId}`);
-        if (!res.ok) {
-          throw new Error('Formulário não encontrado');
+        if (isSupabaseConfigured) {
+          const { data, error } = await supabase
+            .from('forms')
+            .select('*')
+            .eq('id', formId)
+            .single();
+
+          if (error || !data) {
+            throw new Error('Formulário não encontrado no Supabase');
+          }
+
+          const camelCaseForm: Form = {
+            id: data.id,
+            title: data.title,
+            description: data.description,
+            theme: data.theme,
+            questions: data.questions,
+            webhookUrl: data.webhook_url,
+            webhookSecret: data.webhook_secret,
+            views: data.views,
+            submissionsCount: data.submissions_count,
+            createdAt: data.created_at
+          };
+
+          setForm(camelCaseForm);
+
+          // Update views count
+          await supabase
+            .from('forms')
+            .update({ views: (data.views || 0) + 1 })
+            .eq('id', formId);
+        } else {
+          // Record view first
+          await fetch(`/api/forms/${formId}/view`, { method: 'POST' });
+          
+          const res = await fetch(`/api/public/forms/${formId}`);
+          if (!res.ok) {
+            throw new Error('Formulário não encontrado');
+          }
+          const data = await res.json();
+          setForm(data);
         }
-        const data = await res.json();
-        setForm(data);
       } catch (err: any) {
         setError(err.message || 'Erro ao carregar o formulário');
       } finally {
@@ -98,37 +132,167 @@ export default function FormViewer({ formId }: FormViewerProps) {
     setSubmitStatus('submitting');
     
     try {
-      // Step 1: Submit to DB
-      const res = await fetch(`/api/forms/${form.id}/submit`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ answers, honeypot })
-      });
-      
-      const data = await res.json();
-      
-      if (!res.ok) throw new Error(data.error || 'Erro ao enviar respostas');
-
-      // If webhook was triggered
-      if (data.webhookTriggered) {
-        setSubmitStatus('webhook_triggering');
-        // Wait a small bit for realistic automation feedback
-        setTimeout(() => {
-          if (data.webhookStatus === 'success') {
-            setWebhookResult({ success: true, status: 'O Hermes Agent recebeu os seus dados e foi ativado!' });
+      if (isSupabaseConfigured) {
+        // Honeypot check for bots
+        if (honeypot) {
+          setTimeout(() => {
             setSubmitStatus('completed');
+          }, 1000);
+          return;
+        }
+
+        const submissionId = "sub_" + Math.random().toString(36).substr(2, 9);
+        const submittedAt = new Date().toISOString();
+
+        // Check for phone question cooldown on the client side
+        const phoneQuestion = (form.questions || []).find((q: any) => q.type === 'phone');
+        if (phoneQuestion) {
+          const phoneNumber = answers[phoneQuestion.id];
+          if (phoneNumber) {
+            const cleanPhone = String(phoneNumber).replace(/\D/g, "");
+            if (cleanPhone) {
+              const lastSubKey = `ff_cooldown_${cleanPhone}`;
+              const lastSubmitted = localStorage.getItem(lastSubKey);
+              if (lastSubmitted) {
+                const diff = Date.now() - Number(lastSubmitted);
+                if (diff < 10 * 60 * 1000) { // 10 minutes
+                  throw new Error("Este número de telefone já enviou uma resposta recentemente. Por favor, aguarde 10 minutos.");
+                }
+              }
+              localStorage.setItem(lastSubKey, String(Date.now()));
+            }
+          }
+        }
+
+        const webhookAnswers = (form.questions || []).map((q: any) => ({
+          questionId: q.id,
+          questionTitle: q.title,
+          questionType: q.type,
+          answer: answers[q.id] !== undefined ? answers[q.id] : null
+        }));
+
+        const webhookPayload = {
+          event: "form_submitted",
+          formId: form.id,
+          formTitle: form.title,
+          submissionId,
+          submittedAt,
+          answers: webhookAnswers,
+          rawAnswers: answers
+        };
+
+        let webhookStatus: 'none' | 'success' | 'failed' = 'none';
+        let webhookStatusCode: number | undefined = undefined;
+        let webhookResponseText = "";
+
+        // Trigger Webhook directly from the client if configured
+        if (form.webhookUrl && form.webhookUrl.trim() !== "") {
+          setSubmitStatus('webhook_triggering');
+          try {
+            const headers: Record<string, string> = {
+              "Content-Type": "application/json"
+            };
+            if (form.webhookSecret) {
+              headers["Authorization"] = `Bearer ${form.webhookSecret}`;
+              headers["X-FormFlow-Signature"] = form.webhookSecret;
+            }
+
+            const response = await fetch(form.webhookUrl, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(webhookPayload),
+              mode: 'cors'
+            });
+
+            webhookStatusCode = response.status;
+            webhookResponseText = await response.text();
+            webhookStatus = response.ok ? 'success' : 'failed';
+          } catch (whErr: any) {
+            console.error("Webhook trigger failed from client:", whErr);
+            webhookStatus = 'failed';
+            webhookResponseText = whErr.message || 'Error triggering from client';
+          }
+        }
+
+        // Insert submission row
+        const { error: subError } = await supabase
+          .from('submissions')
+          .insert({
+            id: submissionId,
+            form_id: form.id,
+            answers: answers,
+            webhook_status: webhookStatus,
+            webhook_status_code: webhookStatusCode || null,
+            webhook_response: webhookResponseText || null
+          });
+
+        if (subError) throw subError;
+
+        // Increment submissions count
+        await supabase
+          .from('forms')
+          .update({ submissions_count: (form.submissionsCount || 0) + 1 })
+          .eq('id', form.id);
+
+        // Insert webhook log entry if webhook was triggered
+        if (form.webhookUrl && form.webhookUrl.trim() !== "") {
+          await supabase
+            .from('webhook_logs')
+            .insert({
+              id: "log_" + Math.random().toString(36).substr(2, 9),
+              form_id: form.id,
+              submission_id: submissionId,
+              url: form.webhookUrl,
+              payload: webhookPayload,
+              status_code: webhookStatusCode || null,
+              response_body: webhookResponseText.substring(0, 1000),
+              timestamp: submittedAt
+            });
+        }
+
+        // Handle success state feedback
+        if (webhookStatus !== 'none') {
+          if (webhookStatus === 'success') {
+            setWebhookResult({ success: true, status: 'O Hermes Agent recebeu os seus dados e foi ativado!' });
           } else {
             setWebhookResult({ success: false, status: 'Não foi possível acionar o Hermes Agent, mas seus dados foram salvos.' });
-            setSubmitStatus('completed');
           }
-        }, 1500);
+        }
+        setSubmitStatus('completed');
+
       } else {
-        // No webhook configured, just standard success
-        setTimeout(() => {
-          setSubmitStatus('completed');
-        }, 1000);
+        // Step 1: Submit to DB
+        const res = await fetch(`/api/forms/${form.id}/submit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ answers, honeypot })
+        });
+        
+        const data = await res.json();
+        
+        if (!res.ok) throw new Error(data.error || 'Erro ao enviar respostas');
+
+        // If webhook was triggered
+        if (data.webhookTriggered) {
+          setSubmitStatus('webhook_triggering');
+          // Wait a small bit for realistic automation feedback
+          setTimeout(() => {
+            if (data.webhookStatus === 'success') {
+              setWebhookResult({ success: true, status: 'O Hermes Agent recebeu os seus dados e foi ativado!' });
+              setSubmitStatus('completed');
+            } else {
+              setWebhookResult({ success: false, status: 'Não foi possível acionar o Hermes Agent, mas seus dados foram salvos.' });
+              setSubmitStatus('completed');
+            }
+          }, 1500);
+        } else {
+          // No webhook configured, just standard success
+          setTimeout(() => {
+            setSubmitStatus('completed');
+          }, 1000);
+        }
       }
     } catch (err: any) {
       console.error(err);
