@@ -132,167 +132,37 @@ export default function FormViewer({ formId }: FormViewerProps) {
     setSubmitStatus('submitting');
     
     try {
-      if (isSupabaseConfigured) {
-        // Honeypot check for bots
-        if (honeypot) {
-          setTimeout(() => {
-            setSubmitStatus('completed');
-          }, 1000);
-          return;
-        }
+      // Step 1: Submit to DB and trigger webhook securely via full-stack endpoint
+      const res = await fetch(`/api/forms/${form.id}/submit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ answers, honeypot })
+      });
+      
+      const data = await res.json();
+      
+      if (!res.ok) throw new Error(data.error || 'Erro ao enviar respostas');
 
-        const submissionId = "sub_" + Math.random().toString(36).substr(2, 9);
-        const submittedAt = new Date().toISOString();
-
-        // Check for phone question cooldown on the client side
-        const phoneQuestion = (form.questions || []).find((q: any) => q.type === 'phone');
-        if (phoneQuestion) {
-          const phoneNumber = answers[phoneQuestion.id];
-          if (phoneNumber) {
-            const cleanPhone = String(phoneNumber).replace(/\D/g, "");
-            if (cleanPhone) {
-              const lastSubKey = `ff_cooldown_${cleanPhone}`;
-              const lastSubmitted = localStorage.getItem(lastSubKey);
-              if (lastSubmitted) {
-                const diff = Date.now() - Number(lastSubmitted);
-                if (diff < 10 * 60 * 1000) { // 10 minutes
-                  throw new Error("Este número de telefone já enviou uma resposta recentemente. Por favor, aguarde 10 minutos.");
-                }
-              }
-              localStorage.setItem(lastSubKey, String(Date.now()));
-            }
-          }
-        }
-
-        const webhookAnswers = (form.questions || []).map((q: any) => ({
-          questionId: q.id,
-          questionTitle: q.title,
-          questionType: q.type,
-          answer: answers[q.id] !== undefined ? answers[q.id] : null
-        }));
-
-        const webhookPayload = {
-          event: "form_submitted",
-          formId: form.id,
-          formTitle: form.title,
-          submissionId,
-          submittedAt,
-          answers: webhookAnswers,
-          rawAnswers: answers
-        };
-
-        let webhookStatus: 'none' | 'success' | 'failed' = 'none';
-        let webhookStatusCode: number | undefined = undefined;
-        let webhookResponseText = "";
-
-        // Trigger Webhook directly from the client if configured
-        if (form.webhookUrl && form.webhookUrl.trim() !== "") {
-          setSubmitStatus('webhook_triggering');
-          try {
-            const headers: Record<string, string> = {
-              "Content-Type": "application/json"
-            };
-            if (form.webhookSecret) {
-              headers["Authorization"] = `Bearer ${form.webhookSecret}`;
-              headers["X-FormFlow-Signature"] = form.webhookSecret;
-            }
-
-            const response = await fetch(form.webhookUrl, {
-              method: "POST",
-              headers,
-              body: JSON.stringify(webhookPayload),
-              mode: 'cors'
-            });
-
-            webhookStatusCode = response.status;
-            webhookResponseText = await response.text();
-            webhookStatus = response.ok ? 'success' : 'failed';
-          } catch (whErr: any) {
-            console.error("Webhook trigger failed from client:", whErr);
-            webhookStatus = 'failed';
-            webhookResponseText = whErr.message || 'Error triggering from client';
-          }
-        }
-
-        // Insert submission row
-        const { error: subError } = await supabase
-          .from('submissions')
-          .insert({
-            id: submissionId,
-            form_id: form.id,
-            answers: answers,
-            webhook_status: webhookStatus,
-            webhook_status_code: webhookStatusCode || null,
-            webhook_response: webhookResponseText || null
-          });
-
-        if (subError) throw subError;
-
-        // Increment submissions count
-        await supabase
-          .from('forms')
-          .update({ submissions_count: (form.submissionsCount || 0) + 1 })
-          .eq('id', form.id);
-
-        // Insert webhook log entry if webhook was triggered
-        if (form.webhookUrl && form.webhookUrl.trim() !== "") {
-          await supabase
-            .from('webhook_logs')
-            .insert({
-              id: "log_" + Math.random().toString(36).substr(2, 9),
-              form_id: form.id,
-              submission_id: submissionId,
-              url: form.webhookUrl,
-              payload: webhookPayload,
-              status_code: webhookStatusCode || null,
-              response_body: webhookResponseText.substring(0, 1000),
-              timestamp: submittedAt
-            });
-        }
-
-        // Handle success state feedback
-        if (webhookStatus !== 'none') {
-          if (webhookStatus === 'success') {
+      // If webhook was triggered
+      if (data.webhookTriggered) {
+        setSubmitStatus('webhook_triggering');
+        // Wait a small bit for realistic automation feedback
+        setTimeout(() => {
+          if (data.webhookStatus === 'success') {
             setWebhookResult({ success: true, status: 'O Hermes Agent recebeu os seus dados e foi ativado!' });
+            setSubmitStatus('completed');
           } else {
             setWebhookResult({ success: false, status: 'Não foi possível acionar o Hermes Agent, mas seus dados foram salvos.' });
-          }
-        }
-        setSubmitStatus('completed');
-
-      } else {
-        // Step 1: Submit to DB
-        const res = await fetch(`/api/forms/${form.id}/submit`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ answers, honeypot })
-        });
-        
-        const data = await res.json();
-        
-        if (!res.ok) throw new Error(data.error || 'Erro ao enviar respostas');
-
-        // If webhook was triggered
-        if (data.webhookTriggered) {
-          setSubmitStatus('webhook_triggering');
-          // Wait a small bit for realistic automation feedback
-          setTimeout(() => {
-            if (data.webhookStatus === 'success') {
-              setWebhookResult({ success: true, status: 'O Hermes Agent recebeu os seus dados e foi ativado!' });
-              setSubmitStatus('completed');
-            } else {
-              setWebhookResult({ success: false, status: 'Não foi possível acionar o Hermes Agent, mas seus dados foram salvos.' });
-              setSubmitStatus('completed');
-            }
-          }, 1500);
-        } else {
-          // No webhook configured, just standard success
-          setTimeout(() => {
             setSubmitStatus('completed');
-          }, 1000);
-        }
+          }
+        }, 1500);
+      } else {
+        // No webhook configured, just standard success
+        setTimeout(() => {
+          setSubmitStatus('completed');
+        }, 1000);
       }
     } catch (err: any) {
       console.error(err);
@@ -354,12 +224,33 @@ export default function FormViewer({ formId }: FormViewerProps) {
     }, 250);
   };
 
+  const formatPhone = (value: string) => {
+    const digits = value.replace(/\D/g, '');
+    if (digits.length === 0) return '';
+    if (digits.length <= 2) {
+      return `(${digits}`;
+    }
+    if (digits.length <= 6) {
+      return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+    }
+    if (digits.length <= 10) {
+      return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+    }
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7, 11)}`;
+  };
+
   const handleInputChange = (val: any) => {
     if (!currentQuestion) return;
     setValidationError(null);
+
+    let formattedVal = val;
+    if (currentQuestion.type === 'phone' && typeof val === 'string') {
+      formattedVal = formatPhone(val);
+    }
+
     setAnswers(prev => ({
       ...prev,
-      [currentQuestion.id]: val
+      [currentQuestion.id]: formattedVal
     }));
   };
 
@@ -369,7 +260,10 @@ export default function FormViewer({ formId }: FormViewerProps) {
       if (currentStep === 'welcome' && e.key === 'Enter') {
         handleStart();
       } else if (typeof currentStep === 'number' && e.key === 'Enter' && currentQuestion?.type !== 'choice') {
-        // Exclude choice since it auto-advances
+        // Exclude choice since it auto-advances. Also bypass if an input is active as the form submit handles it natively.
+        if (document.activeElement?.tagName === 'INPUT') {
+          return;
+        }
         handleNext();
       }
     };
@@ -433,7 +327,7 @@ export default function FormViewer({ formId }: FormViewerProps) {
       )}
 
       {/* Top Navbar */}
-      <header className="p-6 flex justify-between items-center z-10 max-w-4xl w-full mx-auto">
+      <header className="p-4 md:p-6 flex justify-between items-center z-10 max-w-4xl w-full mx-auto">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-lg flex items-center justify-center text-white font-bold text-sm shadow-md" style={{ backgroundColor: primaryColor }}>
             FF
@@ -449,7 +343,7 @@ export default function FormViewer({ formId }: FormViewerProps) {
       </header>
 
       {/* Content Body with slide-up transitions */}
-      <main className="flex-1 flex items-center justify-center px-6 py-12 max-w-3xl w-full mx-auto relative z-10">
+      <main className="flex-1 flex items-center justify-center px-4 md:px-6 py-4 md:py-12 max-w-3xl w-full mx-auto relative z-10 overflow-y-auto">
         <AnimatePresence mode="wait">
           {currentStep === 'welcome' && (
             <motion.div 
@@ -491,12 +385,16 @@ export default function FormViewer({ formId }: FormViewerProps) {
           )}
 
           {typeof currentStep === 'number' && currentQuestion && (
-            <motion.div 
+            <motion.form 
               key={currentQuestion.id}
               initial={{ opacity: 0, x: 50 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -50 }}
               transition={{ duration: 0.3 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleNext();
+              }}
               className="w-full text-left"
               id={`question-container-${currentQuestion.id}`}
             >
@@ -540,6 +438,7 @@ export default function FormViewer({ formId }: FormViewerProps) {
                     className="w-full bg-transparent text-xl md:text-2xl border-b-2 py-3 focus:outline-none transition-colors duration-200 focus:border-indigo-600 border-slate-300 font-medium"
                     style={{ focusBorderColor: primaryColor } as React.CSSProperties}
                     autoFocus
+                    autoComplete="name"
                     id={`input-${currentQuestion.id}`}
                   />
                 )}
@@ -552,6 +451,10 @@ export default function FormViewer({ formId }: FormViewerProps) {
                     placeholder={currentQuestion.placeholder || 'exemplo@email.com'}
                     className="w-full bg-transparent text-xl md:text-2xl border-b-2 py-3 focus:outline-none transition-colors duration-200 focus:border-indigo-600 border-slate-300 font-medium"
                     autoFocus
+                    inputMode="email"
+                    autoComplete="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
                     id={`input-${currentQuestion.id}`}
                   />
                 )}
@@ -561,9 +464,11 @@ export default function FormViewer({ formId }: FormViewerProps) {
                     type="tel"
                     value={answers[currentQuestion.id] || ''}
                     onChange={(e) => handleInputChange(e.target.value)}
-                    placeholder={currentQuestion.placeholder || '+55 (11) 99999-9999'}
+                    placeholder={currentQuestion.placeholder || '(11) 99999-9999'}
                     className="w-full bg-transparent text-xl md:text-2xl border-b-2 py-3 focus:outline-none transition-colors duration-200 focus:border-indigo-600 border-slate-300 font-medium"
                     autoFocus
+                    inputMode="tel"
+                    autoComplete="tel"
                     id={`input-${currentQuestion.id}`}
                   />
                 )}
@@ -576,6 +481,7 @@ export default function FormViewer({ formId }: FormViewerProps) {
                     placeholder={currentQuestion.placeholder || '0'}
                     className="w-full bg-transparent text-xl md:text-2xl border-b-2 py-3 focus:outline-none transition-colors duration-200 focus:border-indigo-600 border-slate-300 font-medium"
                     autoFocus
+                    inputMode="numeric"
                     id={`input-${currentQuestion.id}`}
                   />
                 )}
@@ -666,8 +572,8 @@ export default function FormViewer({ formId }: FormViewerProps) {
               {/* Navigation Action Panel */}
               <div className="flex items-center gap-4 mt-8">
                 <button
-                  onClick={handleNext}
-                  className="inline-flex items-center gap-2 px-6 py-3 text-white font-bold rounded-xl shadow-md transition duration-200 cursor-pointer"
+                  type="submit"
+                  className="inline-flex items-center gap-2 px-6 py-3 text-white font-bold rounded-xl shadow-md transition duration-200 cursor-pointer text-sm md:text-base"
                   style={{ backgroundColor: primaryColor }}
                   id="next-question-btn"
                 >
@@ -681,7 +587,7 @@ export default function FormViewer({ formId }: FormViewerProps) {
                   </span>
                 )}
               </div>
-            </motion.div>
+            </motion.form>
           )}
 
           {currentStep === 'success' && (
@@ -786,12 +692,12 @@ export default function FormViewer({ formId }: FormViewerProps) {
       </main>
 
       {/* Footer Navigation bar */}
-      <footer className="p-6 flex justify-between items-center z-10 max-w-4xl w-full mx-auto">
+      <footer className="p-4 md:p-6 flex justify-between items-center z-10 max-w-4xl w-full mx-auto">
         <div>
           {currentStep !== 'welcome' && currentStep !== 'success' && (
             <button
               onClick={handlePrev}
-              className="flex items-center gap-1.5 text-xs font-semibold px-4 py-2 bg-white/60 backdrop-blur-sm rounded-xl border border-slate-200/60 shadow-sm cursor-pointer hover:bg-white text-slate-600"
+              className="flex items-center gap-1.5 text-xs font-semibold px-5 py-2.5 bg-white/60 backdrop-blur-sm rounded-xl border border-slate-200/60 shadow-sm cursor-pointer hover:bg-white text-slate-600 min-h-[40px] md:min-h-[44px]"
               id="back-step-btn"
             >
               <ChevronLeft className="w-4 h-4" />
